@@ -154,12 +154,37 @@ def status(s: dict, today: date | None = None) -> dict:
     this_day = market.first_us_trading_day(start)
     next_day = market.first_us_trading_day(_period_end(today, p) + timedelta(days=1))
     done = date.fromisoformat(s["lastDone"]) if s.get("lastDone") else None
+    # '다 맞췄어요'를 깜빡해도 — 바구니 종목을 사고판 날(한국 날짜)을 맞춘 날로 친다(2026-12-03 사용자 요청)
+    traded = last_basket_fill(s.get("basket") or [])
+    if traded and (done is None or traded > done):
+        done = traded
     done_this = done is not None and done > prev_end
     due = not done_this and today >= this_day
     upcoming = this_day if (not done_this and today < this_day) else next_day
     return {"due": due, "periodEnd": prev_end.isoformat(), "nextEnd": upcoming.isoformat(),
             "nextDay": upcoming.isoformat(), "dueDay": this_day.isoformat(),
-            "daysLeft": (upcoming - today).days, "lastDone": s.get("lastDone")}
+            "daysLeft": (upcoming - today).days, "lastDone": done.isoformat() if done else None}
+
+
+def last_basket_fill(basket: list[str]) -> date | None:
+    """바구니 종목의 마지막 체결일(한국 날짜). 체결 시각이 없으면 기록된 날짜."""
+    best = None
+    for tk, fills in store.trades().items():
+        if tk not in basket:
+            continue
+        for f in fills:
+            try:
+                at = str(f.get("at") or "")
+                if at:
+                    dt = datetime.fromisoformat(at.replace("Z", "+00:00"))
+                    d = dt.astimezone(KST).date() if dt.tzinfo else dt.date()
+                else:
+                    d = date.fromisoformat(str(f.get("date", ""))[:10])
+            except ValueError:
+                continue
+            if best is None or d > best:
+                best = d
+    return best
 
 
 # ── 해외 실현이익(올해) — 체결내역으로 평균단가를 따라가며 ──
