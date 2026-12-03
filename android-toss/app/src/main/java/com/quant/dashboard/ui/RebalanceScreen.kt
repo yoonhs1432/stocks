@@ -393,7 +393,7 @@ private fun DevTrendCard(p: Server.Rebalance) {
     val lines = p.basket.mapNotNull { t ->
         val ys = p.devSeries[t]?.takeIf { it.size == cal.size } ?: return@mapNotNull null
         // 매매 점 — 서버가 체결 시각을 미국장 거래일로 바꿔 준 인덱스(그래프가 꺾이는 날과 같다)
-        val mk = p.devMarks[t].orEmpty().filter { it.first >= start }.map { (it.first - start) to it.second }
+        val mk = p.devMarks[t].orEmpty().filter { it.i >= start }.map { it.copy(i = it.i - start) }
         val ci = p.basket.indexOf(t).coerceAtLeast(0) % OVERLAY_COLORS.size
         OverlayLine(Tickers.displayName(t), OVERLAY_COLORS[ci], ys.copyOfRange(start, ys.size), mk) to t
     }

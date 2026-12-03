@@ -201,8 +201,18 @@ fun DevBar(d: Double, modifier: Modifier = Modifier, height: Dp = 10.dp, lim: Do
     }
 }
 
-/** 겹쳐 보기 한 줄 — [ys] 는 기준일 대비 %(0 = 기준일), x 는 0..n-1 인덱스. [marks] = (인덱스, 매수 여부) 매매 시점. */
-class OverlayLine(val name: String, val color: Color, val ys: DoubleArray, val marks: List<Pair<Int, Boolean>> = emptyList())
+/**
+ * 매매 시점 하나 — [i] 인덱스, [buy] 매수 여부, [pre] 그날 '매매 직전' 값(없으면 NaN).
+ * pre 가 있으면 점을 매매 직전 값에 찍고 선은 그 자리에서 세로로 꺾인다(−40% 에서 산 것이 0% 에서 산 것처럼 보이지 않게).
+ */
+data class TradeMark(val i: Int, val buy: Boolean, val pre: Double = Double.NaN)
+
+/** 겹쳐 보기 한 줄 — [ys] 는 기준일 대비 %(0 = 기준일), x 는 0..n-1 인덱스. [marks] = 매매 시점. */
+class OverlayLine(val name: String, val color: Color, val ys: DoubleArray, val marks: List<TradeMark> = emptyList()) {
+    /** 선을 세로로 꺾을 매매 직전 값 — 인덱스 → 값. 맨 앞 점은 이전 점이 없어 꺾지 않는다(새로 산 종목의 −100% 가 축을 늘리지 않게). */
+    val steps: Map<Int, Double> = marks.filter { it.i > 0 && it.pre.isFinite() && it.i < ys.size && ys[it.i].isFinite() }
+        .groupBy { it.i }.mapValues { (_, ms) -> ms.first().pre }
+}
 
 /**
  * 종목 주가 겹쳐 보기(목업 research/mockup_v9 의 2안) — 기준일 = 0%(흰 선).
@@ -220,7 +230,7 @@ fun OverlayChart(lines: List<OverlayLine>, hi: Set<String>, mark: Int?, startLab
         if (n < 2) return@Canvas
         // log = 비율 축(주가), 아니면 그대로(목표 대비 %)
         fun f(v: Double) = if (log) kotlin.math.ln(1 + v.coerceAtLeast(-99.0) / 100) else v
-        val all = lines.flatMap { l -> l.ys.filter { it.isFinite() }.map { f(it) } }
+        val all = lines.flatMap { l -> (l.ys.filter { it.isFinite() } + l.steps.values).map { f(it) } }
         val mn = minOf(all.minOrNull() ?: 0.0, f(-2.0))
         val mx = maxOf(all.maxOrNull() ?: 0.0, f(2.0))
         val labW = (if (endValue) 74 else 44).dp.toPx()
@@ -257,7 +267,9 @@ fun OverlayChart(lines: List<OverlayLine>, hi: Set<String>, mark: Int?, startLab
             val p = Path(); var started = false
             l.ys.forEachIndexed { i, v ->
                 if (!v.isFinite()) return@forEachIndexed
-                if (!started) { p.moveTo(x(i), y(v)); started = true } else p.lineTo(x(i), y(v))
+                val s = l.steps[i]
+                if (!started) { p.moveTo(x(i), y(v)); started = true }
+                else { if (s != null) p.lineTo(x(i), y(s)); p.lineTo(x(i), y(v)) }   // 매매 직전 → 뒤 세로로
             }
             return p
         }
@@ -266,8 +278,9 @@ fun OverlayChart(lines: List<OverlayLine>, hi: Set<String>, mark: Int?, startLab
         val shown = lines.filter { it.name in hi }
         shown.forEach { drawPath(path(it), it.color, style = Stroke(width = 2.4.dp.toPx(), join = androidx.compose.ui.graphics.StrokeJoin.Round)) }
         // 매매 시점 — 빨강 = 매수, 파랑 = 매도. 강조 종목은 크게(바탕색 테두리), 나머지는 작고 흐리게
-        fun marks(l: OverlayLine, big: Boolean) = l.marks.forEach { (i, buy) ->
-            val v = l.ys.getOrNull(i)?.takeIf { it.isFinite() } ?: return@forEach
+        fun marks(l: OverlayLine, big: Boolean) = l.marks.forEach { m ->
+            val i = m.i; val buy = m.buy
+            val v = l.steps[i] ?: l.ys.getOrNull(i)?.takeIf { it.isFinite() } ?: return@forEach
             val c = Offset(x(i), y(v))
             val col = if (buy) Profit else Loss
             if (big) { drawCircle(CARD, 6.dp.toPx(), c); drawCircle(col, 4.5.dp.toPx(), c) }

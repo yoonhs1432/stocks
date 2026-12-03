@@ -439,6 +439,24 @@ def _dev_history(held: dict, cash_now: float, rows: list[dict], cash_w: float, s
     cash = cash_now
     n = len(basket)
     out = {t: [None] * len(cal) for t in basket}
+    # 매매 직전 값 — 그날 가격에 '그날 체결 전' 수량·현금. 매매 점은 이 값에 찍고 선은 여기서 세로로 꺾인다
+    # (체결 뒤 종가로만 그리면 −40% 에서 산 것이 0% 에서 산 것처럼 보였다, 2026-12-03 사용자 지적)
+    pre = {t: [None] * (len(cal) + 1) for t in basket}
+
+    def devs(price_krw: dict) -> dict | None:
+        vals = {t: max(qty[t], 0.0) * price_krw.get(t, 0.0) for t in basket}
+        total = cash + sum(vals.values()) + (outside_krw if sell_out else 0.0)
+        per = total * (1 - cash_w) / n
+        if per <= 0 or sum(vals.values()) <= 0:   # 계좌를 열기 전
+            return None
+        return {t: round((vals[t] / per - 1) * 100, 1) for t in basket}
+
+    def prices(i: int) -> dict:
+        r = fx_at(cal[i])
+        return {t: (pf[t][i] or 0.0) * (1.0 if store.is_krw(t) else r) for t in basket}
+
+    today = (datetime.now(ZoneInfo("America/New_York")).date() - date(1970, 1, 1)).days
+    live = today > cal[-1]          # 장중 — 오늘 점을 하나 더(지금 가격)
     k = 0
     # 오늘에서 과거로 — 그날 종가 '뒤'에 일어난 일(날짜가 그날보다 뒤)을 되돌린다
     for i in range(len(cal) - 1, -1, -1):
@@ -449,21 +467,24 @@ def _dev_history(held: dict, cash_now: float, rows: list[dict], cash_w: float, s
                 qty[tk] -= dq
             cash -= dc
             k += 1
-        r = fx_at(d)
-        vals = {}
-        for t in basket:
-            p = pf[t][i]
-            vals[t] = max(qty[t], 0.0) * (p or 0.0) * (1.0 if store.is_krw(t) else r)
-        total = cash + sum(vals.values()) + (outside_krw if sell_out else 0.0)
-        per = total * (1 - cash_w) / n
-        if per <= 0 or sum(vals.values()) <= 0:   # 계좌를 열기 전 — 그 앞은 비운다
+        # 지금 상태(= i 날 종가 때) 수량·현금에 다음 점의 가격 → 다음 점의 '매매 직전' 값
+        if i + 1 < len(cal):
+            nxt = devs(prices(i + 1))
+        elif live:
+            nxt = devs({rr["ticker"]: float(rr.get("priceKrw") or 0.0) for rr in rows})
+        else:
+            nxt = None
+        if nxt:
+            for t in basket:
+                pre[t][i + 1] = nxt[t]
+        cur = devs(prices(i))
+        if cur is None:                   # 계좌를 열기 전 — 그 앞은 비운다
             break
         for t in basket:
-            out[t][i] = round((vals[t] / per - 1) * 100, 1)
+            out[t][i] = cur[t]
     # 마지막 점 = 지금 계산(장중이면 오늘 점을 하나 더)
-    today = (datetime.now(ZoneInfo("America/New_York")).date() - date(1970, 1, 1)).days
     cal = list(cal)
-    if today > cal[-1]:
+    if live:
         cal.append(today)
         for t in basket:
             out[t].append(None)
@@ -478,8 +499,8 @@ def _dev_history(held: dict, cash_now: float, rows: list[dict], cash_w: float, s
     for d, tk, dq, _ in events:
         if tk in marks and dq != 0 and days_out and d >= days_out[0]:
             j = next((i for i, x in enumerate(days_out) if x >= d), None)
-            if j is not None and [j, dq > 0] not in marks[tk]:
-                marks[tk].append([j, dq > 0])
+            if j is not None and not any(m[0] == j and m[1] == (dq > 0) for m in marks[tk]):
+                marks[tk].append([j, dq > 0, pre[tk][first + j]])
     return {"days": days_out, "series": {t: v[first:] for t, v in out.items()}, "marks": marks}
 
 

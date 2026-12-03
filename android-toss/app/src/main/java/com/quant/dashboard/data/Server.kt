@@ -528,7 +528,7 @@ object Server {
         val devDays: IntArray = IntArray(0),
         val devSeries: Map<String, DoubleArray> = emptyMap(),
         /** 매매 점 — 종목 → (devDays 인덱스, 매수 여부). 서버가 미국장 거래일로 맞춰 준다 */
-        val devMarks: Map<String, List<Pair<Int, Boolean>>> = emptyMap(),
+        val devMarks: Map<String, List<com.quant.dashboard.ui.TradeMark>> = emptyMap(),
     )
 
     /** @param force 당겨서 새로고침 — PC 의 계좌 캐시(20초)를 건너뛴다 */
@@ -634,7 +634,9 @@ object Server {
             devMarks = o.optJSONObject("devHistory")?.optJSONObject("marks")?.let { m ->
                 m.keys().asSequence().associateWith { k ->
                     val a = m.optJSONArray(k)
-                    (0 until (a?.length() ?: 0)).mapNotNull { i -> a!!.optJSONArray(i)?.let { it.optInt(0) to it.optBoolean(1) } }
+                    (0 until (a?.length() ?: 0)).mapNotNull { i -> a!!.optJSONArray(i)?.let {
+                        com.quant.dashboard.ui.TradeMark(it.optInt(0), it.optBoolean(1), if (it.isNull(2)) Double.NaN else it.optDouble(2, Double.NaN))
+                    } }
                 }
             }.orEmpty(),
         )
