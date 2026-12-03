@@ -854,6 +854,7 @@ def api_rebalance(force: bool = False):
     acc = api_account(force=force)
     if isinstance(acc, JSONResponse):
         return acc
+    _sync_fills_quiet(force)     # 매매 점·지난 곡선이 최신 체결을 쓰게
     return _clean(rebalance.plan(acc, _quotes))
 
 
@@ -878,6 +879,7 @@ def api_rebalance_settings(body: dict):
 def api_rebalance_done():
     """'다 맞췄다' — 다음 기간 끝까지 '맞출 때' 표시를 끈다."""
     rebalance.save({"lastDone": rebalance.datetime.now(rebalance.KST).date().isoformat()})
+    _sync_fills_quiet(force=True)   # 방금 맞춘 체결이 그래프에 바로 찍히게
     return api_rebalance()
 
 
@@ -918,18 +920,43 @@ def api_remove_deposit(index: int):
     return {"deposits": store.deposits(), "principal": store.principal_total()}
 
 
-@app.post("/api/fills")
-def api_fills():
-    """체결내역 가져오기 — 매매 마커와 평단(대체값)의 출처."""
-    try:
+_fills_lock = threading.Lock()
+_fills_at = 0.0
+FILLS_TTL = 600.0     # 자동 가져오기 간격(초) — 맞추기 화면을 열 때마다 토스를 다 훑지 않게
+
+
+def _sync_fills(force: bool = False) -> dict | None:
+    """토스 체결내역을 PC 에 쌓는다(매매 점·지난 목표 대비 곡선·평단의 출처).
+    예전엔 설정의 '체결내역 가져오기' 버튼으로만 받아 그 뒤 매매가 그래프에서 빠졌다(2026-12-03).
+    force 가 아니면 FILLS_TTL 안에 한 번만. 실패하면 TossError 를 그대로 올린다."""
+    global _fills_at
+    with _fills_lock:
+        if not force and time.time() - _fills_at < FILLS_TTL:
+            return None
         accounts = _toss.accounts()
         if not accounts:
             raise TossError("no-account", 0, "조회 가능한 계좌가 없습니다")
         fills = _toss.fills(accounts[0]["accountSeq"])
+        total = store.save_fills(fills)
+        _fills_at = time.time()
+        return {"fetched": len(fills), "total": total}
+
+
+def _sync_fills_quiet(force: bool = False) -> None:
+    """자동 가져오기 — 실패해도 맞추기 계획은 내려 준다(다음 호출에서 다시 시도)."""
+    try:
+        _sync_fills(force)
+    except Exception:
+        pass
+
+
+@app.post("/api/fills")
+def api_fills():
+    """체결내역 가져오기 — 매매 마커와 평단(대체값)의 출처."""
+    try:
+        return _sync_fills(force=True)
     except TossError as e:
         return JSONResponse({"error": e.message, "code": e.code}, status_code=502)
-    total = store.save_fills(fills)
-    return {"fetched": len(fills), "total": total}
 
 
 @app.post("/api/cache/clear")
