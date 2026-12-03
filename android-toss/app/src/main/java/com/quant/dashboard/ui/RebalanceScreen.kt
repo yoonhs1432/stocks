@@ -190,8 +190,13 @@ private fun Pill(text: String, color: Color = TextSecondary, bg: Color = CARD2) 
 private fun Label(t: String) = Text(t, color = TextSecondary, fontSize = 12.sp)
 
 // ══════════════════════ ① 홈 ══════════════════════
+//
+// 한 화면 홈(시안 research/mockup_home_onescreen.png, 2026-12-04) — 스크롤 없이 위에서부터
+// 머리(총자산·손익 + 현금·고점 대비) → 할 일 줄 → 그래프 하나([총자산 | 목표 대비]) → 목표 대비 2열 격자.
+// 그래프 칸이 남는 높이를 채운다. 화면이 아주 작으면(아래 HOME_MIN_H) 그 높이로 두고 스크롤된다.
 
 private val RANGES = listOf("1M" to 22, "3M" to 66, "6M" to 130, "1Y" to 260, "전체" to Int.MAX_VALUE)
+private val HOME_MIN_H = 600.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -200,162 +205,257 @@ fun HomeScreen(vm: RebalanceViewModel = viewModel()) {
     LaunchedEffect(Unit) { vm.autoRefresh() }
     val ctx = LocalContext.current
     var range by rememberSaveable { mutableStateOf("6M") }
-    // 목표 대비 줄을 누르면 종목 상세 시트
+    // 그래프 칸 — 처음엔 총자산(사용자 결정, 2026-12-04)
+    var chartDev by rememberSaveable { mutableStateOf(false) }
+    var devDays by rememberSaveable { mutableIntStateOf(0) }
+    // 격자 칸을 누르면 종목 상세 시트
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var todo by rememberSaveable { mutableStateOf(false) }
     sheet?.let { t -> vm.plan?.let { TickerSheet(t, it, vm) { sheet = null } } }
     val snapRev = Snapshots.rev
     val sr = remember(snapRev, AppState.dataVersion) { Snapshots.series(false) }
+    val p = vm.plan
+    val orders = p?.let { ordersOf(it) }.orEmpty()
+    val doneN = orders.count { it.ticker in vm.checked }
+    val next = orders.firstOrNull { it.ticker !in vm.checked }
+    fun order(r: Server.RebalRow) { vm.check(r.ticker); TossLink.openOrder(ctx, r.ticker) }
+    if (todo && p != null && orders.isNotEmpty()) TodoSheet(p, orders, vm, onOpen = { sheet = it }, onClose = { todo = false })
 
     PullToRefreshBox(isRefreshing = vm.loading, onRefresh = { vm.load(force = true) },
         modifier = Modifier.fillMaxSize().background(BgApp)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val p = vm.plan
-            val orders = p?.let { ordersOf(it) }.orEmpty()
-            val doneN = orders.count { it.ticker in vm.checked }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val h = if (maxHeight > HOME_MIN_H) maxHeight else HOME_MIN_H
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Column(Modifier.fillMaxWidth().height(h).padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val nowTotal = p?.accountTotalKrw?.takeIf { it > 0 } ?: sr.total.lastOrNull() ?: 0.0
+                    val principal = sr.principal.lastOrNull()?.takeIf { it > 0 }
 
-            // 머리 — 지금 상태 한 줄
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    when {
-                        p == null -> "홈"
-                        p.due && orders.isNotEmpty() -> "맞출 때예요"
-                        p.due -> "모두 목표 근처예요"
-                        else -> "다음 맞추기 ${dayLabel(p.nextEnd)}"
-                    },
-                    color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f),
-                )
-                when {
-                    p == null -> {}
-                    p.due && orders.isNotEmpty() -> Pill("할 일 ${orders.size - doneN}", Profit, Profit.copy(alpha = 0.15f))
-                    else -> Pill("D-${p.daysLeft}")
-                }
-            }
-            vm.error?.let { Text("⚠️ $it", color = Loss, fontSize = 12.sp) }
-
-            // 총자산 히어로 — 추이(빨강) + 원금(점선)
-            val n = RANGES.first { it.first == range }.second
-            val from = (sr.total.size - n).coerceAtLeast(0)
-            val tot = sr.total.copyOfRange(from, sr.total.size)
-            val prin = if (sr.principal.size == sr.total.size) sr.principal.copyOfRange(from, sr.total.size) else DoubleArray(0)
-            val nowTotal = p?.accountTotalKrw?.takeIf { it > 0 } ?: sr.total.lastOrNull() ?: 0.0
-            val principal = sr.principal.lastOrNull()?.takeIf { it > 0 }
-            Card(brush = Brush.linearGradient(listOf(Color(0xFF1D1F2B), Color(0xFF141418))), pad = 16.dp) {
-                Label("총자산")
-                Text(manwon(nowTotal), color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
-                if (principal != null) {
-                    val gain = nowTotal - principal
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(signed(gain), color = if (gain >= 0) Profit else Loss, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                        Spacer(Modifier.width(8.dp))
-                        Text("원금 ${manwon(principal)} 대비 ${pct(gain / principal * 100)}", color = TextMuted, fontSize = 12.sp)
-                    }
-                }
-                if (tot.size >= 2) {
-                    Spacer(Modifier.height(10.dp))
-                    AssetChart(tot, prin, 120.dp)
-                    Row(Modifier.padding(top = 4.dp)) {
-                        Text("— 총자산  ┄ 원금", color = TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                        Text("${sr.dates.getOrNull(from).orEmpty()} ~", color = TextMuted, fontSize = 11.sp)
-                    }
-                } else {
-                    Text("자산 기록이 2일 이상 쌓이면 추이가 보입니다", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    RANGES.forEach { (k, _) ->
-                        val on = k == range
-                        Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (on) CARD2 else Color.Transparent)
-                            .clickable { range = k }.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                            Text(k, color = if (on) TextPrimary else TextSecondary, fontSize = 12.sp,
-                                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+                    // 머리 — 총자산·손익 + 상태
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Column(Modifier.weight(1f)) {
+                            Label("총자산")
+                            Text(manwon(nowTotal), color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                            if (principal != null) {
+                                val gain = nowTotal - principal
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(signed(gain), color = if (gain >= 0) Profit else Loss, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("원금 대비 ${pct(gain / principal * 100)}", color = TextMuted, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        when {
+                            p == null -> {}
+                            p.due && orders.isNotEmpty() -> Pill("맞출 때 · 할 일 ${orders.size - doneN}", Profit, Profit.copy(alpha = 0.15f))
+                            p.due -> Pill("모두 목표 근처")
+                            else -> Pill("D-${p.daysLeft}")
                         }
                     }
+                    vm.error?.let { Text("⚠️ $it", color = Loss, fontSize = 12.sp, maxLines = 2) }
+
+                    if (p != null) {
+                        // 현금 · 고점 대비 — 작은 칸 두 개
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val cashPct = if (p.accountTotalKrw > 0) p.cashKrw / p.accountTotalKrw * 100 else p.cashPctNow
+                            MiniStat("현금", "%.0f%%".format(cashPct), TextPrimary, cashPct, OK, "목표 ${p.cashPct}%", Modifier.weight(1f))
+                            val peak = sr.total.maxOrNull() ?: 0.0
+                            val dd = if (peak > 0 && sr.total.isNotEmpty()) (sr.total.last() / peak - 1) * 100 else 0.0
+                            val worst = p.cashTable?.firstOrNull { it.key.toIntOrNull() == p.cashPct }?.mdd
+                            MiniStat("고점 대비", pct(dd), if (dd < -0.05) Loss else TextPrimary, abs(dd) / 60 * 100, Loss,
+                                worst?.let { "과거 최악 −%.0f%%".format(it * 100) } ?: "과거 최악 계산 중", Modifier.weight(1f))
+                        }
+                        TodoStrip(p, orders, doneN, next, onSheet = { todo = true }, onOrder = { order(it) }, onDone = { vm.done() })
+                    }
+
+                    // 그래프 하나 — 남는 높이를 채운다
+                    ChartCard(p, sr, chartDev, { chartDev = it }, range, { range = it }, devDays, { devDays = it }, Modifier.weight(1f))
+
+                    if (p == null) Text("PC 에서 계산하는 중…", color = TextSecondary, fontSize = 13.sp)
+                    else DevGrid(p, if (chartDev) devHighlight(p, devDays) else emptyMap()) { sheet = it }
                 }
             }
+        }
+    }
+}
 
-            if (p == null) {
-                Text("PC 에서 계산하는 중…", color = TextSecondary, fontSize = 13.sp)
+@Composable
+private fun MiniStat(label: String, value: String, color: Color, fill: Double, barColor: Color, sub: String, modifier: Modifier) {
+    Column(modifier.clip(RoundedCornerShape(12.dp)).background(CARD).padding(horizontal = 10.dp, vertical = 7.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(value, color = color, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+        }
+        StackBar(listOf(fill.coerceIn(0.0, 100.0) to barColor, (100 - fill).coerceAtLeast(1.0) to CARD2), 5.dp,
+            Modifier.padding(top = 3.dp))
+        Text(sub, color = TextMuted, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+/**
+ * 할 일 줄 — 평소엔 맞춘 날·다음 날, 맞출 때엔 다음 주문 한 건과 [토스 주문].
+ * 주문 카드 줄·설명 글은 줄을 누르면 올라오는 시트(TodoSheet)에 있다.
+ */
+@Composable
+private fun TodoStrip(p: Server.Rebalance, orders: List<Server.RebalRow>, doneN: Int, next: Server.RebalRow?,
+                      onSheet: () -> Unit, onOrder: (Server.RebalRow) -> Unit, onDone: () -> Unit) {
+    val summary = "매도 ${p.sellCount}건 ${manwon(p.sellKrw)} · 매수 ${p.buyCount}건 ${manwon(p.buyKrw)}"
+    if (p.due) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CARD)
+            .border(1.dp, if (orders.isNotEmpty()) Profit.copy(alpha = 0.35f) else Color.Transparent, RoundedCornerShape(16.dp))
+            .clickable(enabled = orders.isNotEmpty()) { onSheet() }.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            if (orders.isEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("모든 종목이 목표에서 20만 원 안쪽이에요", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    Text("다 맞췄어요 ✓", color = TextSecondary, fontSize = 12.sp, modifier = Modifier.clickable { onDone() }.padding(4.dp))
+                }
                 return@Column
             }
-
-            // 현금 · 고점 대비
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val cashPct = if (p.accountTotalKrw > 0) p.cashKrw / p.accountTotalKrw * 100 else p.cashPctNow
-                Card(Modifier.weight(1f), pad = 12.dp) {
-                    Label("현금")
-                    Text("%.0f%%".format(cashPct), color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                    Spacer(Modifier.height(4.dp))
-                    StackBar(listOf(cashPct to OK, (100 - cashPct).coerceAtLeast(0.0) to CARD2), 6.dp)
-                    Text("목표 ${p.cashPct}%", color = TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("할 일 $doneN / ${orders.size} · $summary", color = Profit, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(next?.let { "다음: ${Tickers.displayName(it.ticker)} ${if (it.action == "sell") "매도" else "매수"} " +
+                        (if (it.outside) "전량" else qtyLabel(it.qty)) } ?: "모두 체크했어요",
+                        color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                 }
-                val peak = sr.total.maxOrNull() ?: 0.0
-                val dd = if (peak > 0 && sr.total.isNotEmpty()) (sr.total.last() / peak - 1) * 100 else 0.0
-                val worst = p.cashTable?.firstOrNull { it.key.toIntOrNull() == p.cashPct }?.mdd
-                Card(Modifier.weight(1f), pad = 12.dp) {
-                    Label("고점 대비")
-                    Text(pct(dd), color = if (dd < -0.05) Loss else TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                    Spacer(Modifier.height(4.dp))
-                    StackBar(listOf(abs(dd) to Loss, (60 - abs(dd)).coerceAtLeast(1.0) to CARD2), 6.dp)
-                    Text(worst?.let { "과거 최악 −%.0f%%".format(it * 100) } ?: "과거 최악 계산 중", color = TextMuted, fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 4.dp))
+                if (next != null) Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Profit).clickable { onOrder(next) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text("토스 주문", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                 }
             }
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("눌러서 전체 목록 · 비용 약 ${manwon(p.costKrw)}", color = TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text("다 맞췄어요 ✓", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onDone() }.padding(horizontal = 4.dp, vertical = 2.dp))
+            }
+        }
+    } else {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CARD)
+            .clickable(enabled = orders.isNotEmpty()) { onSheet() }.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("✓", color = OK, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.width(8.dp))
+            Text(p.lastDone?.let { "${mmdd(it)} 맞췄어요" } ?: "다음 맞추기", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(" · ${dayLabel(p.nextEnd)} 미국장", color = TextMuted, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
+            if (orders.isNotEmpty()) Text("미리 보기 ${orders.size}건 ›", color = TextSecondary, fontSize = 12.sp)
+        }
+    }
+}
 
-            // 목표 대비 — 종목마다 목표 = 0% 기준 편차(많은 순)
-            DevCard(p) { sheet = it }
-
-            // 맞추기 — 가로로 넘기는 카드
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+/** 맞추기 시트 — 예전 홈의 주문 카드 줄·다음 주문 버튼·설명 글. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TodoSheet(p: Server.Rebalance, orders: List<Server.RebalRow>, vm: RebalanceViewModel, onOpen: (String) -> Unit, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val doneN = orders.count { it.ticker in vm.checked }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = BgApp) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("맞추기", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-                if (orders.isNotEmpty()) {
-                    if (p.due) Pill("$doneN / ${orders.size}", Profit, Profit.copy(alpha = 0.15f))
-                    else Pill("${dayLabel(p.nextEnd)}부터")
-                }
+                if (p.due) Pill("$doneN / ${orders.size}", Profit, Profit.copy(alpha = 0.15f))
+                else Pill("${dayLabel(p.nextEnd)}부터")
             }
-            if (orders.isEmpty()) {
-                Card(pad = 14.dp) {
-                    Text("모든 종목이 목표에서 20만 원 안쪽이에요", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text("다음 맞추기 ${dayLabel(p.nextEnd)} 미국장 · 그 사이 목표의 2배/절반을 넘으면 알려 드려요", color = TextMuted, fontSize = 12.sp)
-                }
-            } else {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    orders.forEach { r ->
-                        // 맞추는 날 전에는 미리 보기 — 누르면 주문 대신 종목 상세
-                        OrderCard(r, checked = r.ticker in vm.checked, enabled = p.due, onCheck = { vm.toggle(r.ticker) }) {
-                            if (p.due) { vm.check(r.ticker); TossLink.openOrder(ctx, r.ticker) } else sheet = r.ticker
-                        }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                orders.forEach { r ->
+                    // 맞추는 날 전에는 미리 보기 — 누르면 주문 대신 종목 상세
+                    OrderCard(r, checked = r.ticker in vm.checked, enabled = p.due, onCheck = { vm.toggle(r.ticker) }) {
+                        if (p.due) { vm.check(r.ticker); TossLink.openOrder(ctx, r.ticker) } else { onClose(); onOpen(r.ticker) }
                     }
                 }
-                val next = orders.firstOrNull { it.ticker !in vm.checked }
-                // 정해진 날에만 사고판다 — 2배/절반에 일찍 닿아도 기다리는 쪽이 백테스트에서 나았다(research/extreme_trigger.py)
-                PrimaryButton(
-                    when {
-                        !p.due -> "${dayLabel(p.nextEnd)} 미국장부터 주문할 수 있어요"
-                        next != null -> "다음: ${Tickers.displayName(next.ticker)} ${if (next.action == "sell") "매도" else "매수"} " +
-                            (if (next.outside) "전량" else qtyLabel(next.qty))
-                        else -> "모두 체크했어요"
-                    },
-                    enabled = p.due && next != null,
-                ) { next?.let { vm.check(it.ticker); TossLink.openOrder(ctx, it.ticker) } }
-                if (!p.due) Text("미리 보기 — 맞추는 날의 가격으로 다시 계산돼요. 그 전에 목표의 2배·절반에 닿아도 기다리는 게 나았어요.",
-                    color = TextMuted, fontSize = 11.sp, lineHeight = 15.sp)
-                Text(
-                    "매도 ${p.sellCount}건 ${manwon(p.sellKrw)} · 매수 ${p.buyCount}건 ${manwon(p.buyKrw)} · 비용 약 ${manwon(p.costKrw)}" +
-                        if (p.taxThis > 0) " · 양도세 약 ${manwon(p.taxThis)}" else "",
-                    color = TextMuted, fontSize = 11.sp,
-                )
             }
-            if (p.due) GhostButton("다 맞췄어요", modifier = Modifier.fillMaxWidth()) { vm.done() }
+            val next = orders.firstOrNull { it.ticker !in vm.checked }
+            // 정해진 날에만 사고판다 — 2배/절반에 일찍 닿아도 기다리는 쪽이 백테스트에서 나았다(research/extreme_trigger.py)
+            PrimaryButton(
+                when {
+                    !p.due -> "${dayLabel(p.nextEnd)} 미국장부터 주문할 수 있어요"
+                    next != null -> "다음: ${Tickers.displayName(next.ticker)} ${if (next.action == "sell") "매도" else "매수"} " +
+                        (if (next.outside) "전량" else qtyLabel(next.qty))
+                    else -> "모두 체크했어요"
+                },
+                enabled = p.due && next != null,
+            ) { next?.let { vm.check(it.ticker); TossLink.openOrder(ctx, it.ticker) } }
+            if (!p.due) Text("미리 보기 — 맞추는 날의 가격으로 다시 계산돼요. 그 전에 목표의 2배·절반에 닿아도 기다리는 게 나았어요.",
+                color = TextMuted, fontSize = 11.sp, lineHeight = 15.sp)
+            Text(
+                "매도 ${p.sellCount}건 ${manwon(p.sellKrw)} · 매수 ${p.buyCount}건 ${manwon(p.buyKrw)} · 비용 약 ${manwon(p.costKrw)}" +
+                    if (p.taxThis > 0) " · 양도세 약 ${manwon(p.taxThis)}" else "",
+                color = TextMuted, fontSize = 11.sp,
+            )
+            if (p.due) GhostButton("다 맞췄어요", modifier = Modifier.fillMaxWidth()) { vm.done(); onClose() }
+        }
+    }
+}
 
-            // 목표 대비 추이 — 종목마다 목표 대비 %(0 = 목표)
-            DevTrendCard(p)
+/** 작은 칸 탭 — [총자산 | 목표 대비], 기간 탭이 같은 모양. */
+@Composable
+private fun Seg(items: List<String>, on: Int, modifier: Modifier = Modifier, enabled: (Int) -> Boolean = { true }, onPick: (Int) -> Unit) {
+    Row(modifier.clip(RoundedCornerShape(10.dp)).background(CARD2).padding(2.dp)) {
+        items.forEachIndexed { i, l ->
+            val sel = i == on
+            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(if (sel) CARD else Color.Transparent)
+                .clickable(enabled = enabled(i)) { onPick(i) }.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                Text(l, color = if (sel) TextPrimary else if (enabled(i)) TextSecondary else TextMuted, fontSize = 12.sp,
+                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** 그래프 칸 — 총자산 추이(빨강 + 원금 점선) / 목표 대비 추이. 높이는 [modifier] 의 weight 로 받는다. */
+@Composable
+private fun ChartCard(p: Server.Rebalance?, sr: Server.Series, dev: Boolean, onDev: (Boolean) -> Unit,
+                      range: String, onRange: (String) -> Unit, devDays: Int, onDevDays: (Int) -> Unit, modifier: Modifier) {
+    val dv = if (dev && p != null) devView(p, devDays) else null
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(CARD).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Seg(listOf("총자산", "목표 대비"), if (dev) 1 else 0, enabled = { it == 0 || p != null }) { onDev(it == 1) }
+            Spacer(Modifier.weight(1f))
+            if (dev) {
+                val doneIdx = dv?.doneIdx
+                Seg(DEV_RANGES.map { it.second }, DEV_RANGES.indexOfFirst { it.first == devDays }.coerceAtLeast(0),
+                    enabled = { DEV_RANGES[it].first != -1 || doneIdx != null }) { onDevDays(DEV_RANGES[it].first) }
+            } else {
+                Seg(RANGES.map { it.first }, RANGES.indexOfFirst { it.first == range }.coerceAtLeast(0)) { onRange(RANGES[it].first) }
+            }
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp)) {
+            val ch = maxHeight
+            if (dev) {
+                if (dv == null) Text("목표 대비 기록이 2일 이상 쌓이면 보여요", color = TextMuted, fontSize = 12.sp)
+                else OverlayChart(dv.lines.map { it.first }, dv.hi.values.toSet(), dv.mark, dv.startLabel, dv.endLabel, ch,
+                    log = false, zeroLabel = "target", endValue = true)
+            } else {
+                val n = RANGES.first { it.first == range }.second
+                val from = (sr.total.size - n).coerceAtLeast(0)
+                val tot = sr.total.copyOfRange(from, sr.total.size)
+                val prin = if (sr.principal.size == sr.total.size) sr.principal.copyOfRange(from, sr.total.size) else DoubleArray(0)
+                if (tot.size >= 2) AssetChart(tot, prin, ch)
+                else Text("자산 기록이 2일 이상 쌓이면 추이가 보입니다", color = TextMuted, fontSize = 12.sp)
+            }
+        }
+        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (dev) {
+                Text("흰 선 = 목표(0%)" + if (dv?.mark != null) " · ┆ 맞춘 날" else "", color = TextMuted, fontSize = 11.sp,
+                    modifier = Modifier.weight(1f))
+                Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(Profit))
+                Text(" 매수  ", color = TextSecondary, fontSize = 11.sp)
+                Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(Loss))
+                Text(" 매도", color = TextSecondary, fontSize = 11.sp)
+            } else {
+                val n = RANGES.first { it.first == range }.second
+                val from = (sr.total.size - n).coerceAtLeast(0)
+                Text("— 총자산  ┄ 원금", color = TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text("${sr.dates.getOrNull(from).orEmpty()} ~", color = TextMuted, fontSize = 11.sp)
+            }
         }
     }
 }
 
 /**
  * 겹쳐 보기 종목 색 — 바구니 순서대로 하나씩(같은 종목은 늘 같은 색). 자산군 5색을 나눠 쓰면 같은 군끼리 겹쳤다(사용자 지적).
- * 빨강·파랑은 매수·매도 점과 등락에 쓰므로 뺐다. 비슷한 색 쌍(청록·민트, 주황·귤색)은 끝 이름·칩으로 구분된다.
+ * 빨강·파랑은 매수·매도 점과 등락에 쓰므로 뺐다. 비슷한 색 쌍(청록·민트, 주황·귤색)은 끝 이름·격자 테두리로 구분된다.
  */
 private val OVERLAY_COLORS = listOf(
     Color(0xFF199E70), Color(0xFFFFD43B), Color(0xFF22B8CF), Color(0xFFD95926), Color(0xFFE599F7),
@@ -367,19 +467,16 @@ private val OVERLAY_COLORS = listOf(
 private val DEV_RANGES = listOf(-1 to "맞춘 뒤", 21 to "1M", 63 to "3M", 0 to "전체")
 
 /**
- * 홈 · 목표 대비 추이 — 종목마다 날짜별 '목표 대비 %'(0 = 목표, 흰 선)를 겹친다. 기준일과 상관없는 값이라
- * 끝 숫자·칩 숫자가 곧 지금 '목표 대비' 카드의 숫자다(사용자 요청: 기준일을 0 으로 두는 주가 등락이 아니라 이 %).
- * 지난 값은 서버가 지금 수량·현금에서 체결·입금을 거꾸로 되돌려 만든 근사(rebalance._dev_history), 바구니를 다 갖춘 날부터.
- * 회색 바탕에 위·아래 2개씩(또는 칩으로 고른 종목) 강조, 매매 점(빨강 매수·파랑 매도), 맞춘 날 세로 점선.
+ * 목표 대비 추이 한 장 — 종목마다 날짜별 '목표 대비 %'(0 = 목표). 끝 숫자 = 지금 '목표 대비' 격자의 숫자.
+ * 지난 값은 서버가 지금 수량·현금에서 체결·입금을 거꾸로 되돌려 만든 근사(rebalance._dev_history).
+ * [hi] = 강조 종목(지금 많음·모자람 2개씩) 티커 → 표시 이름. 격자는 그 칸에 그래프 색 테두리를 두른다.
  */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DevTrendCard(p: Server.Rebalance) {
+private class DevView(val lines: List<Pair<OverlayLine, String>>, val hi: Map<String, String>, val mark: Int?,
+                      val doneIdx: Int?, val startLabel: String, val endLabel: String)
+
+private fun devView(p: Server.Rebalance, days: Int): DevView? {
     val cal = p.devDays
-    if (cal.size < 2) return
-    var days by rememberSaveable { mutableIntStateOf(0) }
-    // null = 자동(위·아래 2개씩). 칩을 누르면 그때부터 직접 고른 목록
-    var picked by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    if (cal.size < 2) return null
     val doneDay = p.lastDone?.let { runCatching { java.time.LocalDate.parse(it.take(10)).toEpochDay().toInt() }.getOrNull() }
     val doneIdx = doneDay?.let { d -> cal.indexOfFirst { it >= d }.takeIf { it >= 0 && it < cal.size - 1 } }
     val since = days == -1 && doneIdx != null
@@ -388,8 +485,6 @@ private fun DevTrendCard(p: Server.Rebalance) {
         days <= 0 -> 0
         else -> (cal.size - 1 - days).coerceAtLeast(0)
     }
-    val win = cal.copyOfRange(start, cal.size)
-    val rows = p.rows.associateBy { it.ticker }
     val lines = p.basket.mapNotNull { t ->
         val ys = p.devSeries[t]?.takeIf { it.size == cal.size } ?: return@mapNotNull null
         // 매매 점 — 서버가 체결 시각을 미국장 거래일로 바꿔 준 인덱스(그래프가 꺾이는 날과 같다)
@@ -397,112 +492,68 @@ private fun DevTrendCard(p: Server.Rebalance) {
         val ci = p.basket.indexOf(t).coerceAtLeast(0) % OVERLAY_COLORS.size
         OverlayLine(Tickers.displayName(t), OVERLAY_COLORS[ci], ys.copyOfRange(start, ys.size), mk) to t
     }
-    if (lines.isEmpty()) return
-    // 지금 값 = 마지막 점(= 목표 대비 카드)
-    val nowOf = { l: OverlayLine -> l.ys.lastOrNull { it.isFinite() } ?: 0.0 }
-    val sorted = lines.sortedByDescending { nowOf(it.first) }
-    val auto = (sorted.take(2) + sorted.takeLast(2)).map { it.second }.toSet()
-    val hi = picked?.toSet() ?: auto
+    if (lines.isEmpty()) return null
+    val sorted = lines.sortedByDescending { (l, _) -> l.ys.lastOrNull { it.isFinite() } ?: 0.0 }
+    val hi = (sorted.take(2) + sorted.takeLast(2)).associate { (l, t) -> t to l.name }
     val fmt = java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.US)
     fun dl(d: Int) = java.time.LocalDate.ofEpochDay(d.toLong()).format(fmt)
-    Card {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("목표 대비 추이", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-            Text("흰 선 = 목표(0%)" + if (!since && doneIdx != null && doneIdx > start) " · ┆ 맞춘 날" else "", color = TextMuted, fontSize = 11.sp)
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp).clip(RoundedCornerShape(12.dp)).background(CARD2).padding(3.dp)) {
-            DEV_RANGES.forEach { (d, l) ->
-                val on = d == days
-                val ok = d != -1 || doneIdx != null
-                Box(Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).background(if (on) CARD else Color.Transparent)
-                    .clickable(enabled = ok) { days = d }.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                    Text(l, color = if (on) TextPrimary else if (ok) TextSecondary else TextMuted, fontSize = 12.sp,
-                        fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
-                }
-            }
-        }
-        OverlayChart(lines.map { it.first }, lines.filter { it.second in hi }.map { it.first.name }.toSet(),
-            if (!since) doneIdx?.minus(start)?.takeIf { it > 0 } else null, dl(win.first()), dl(win.last()), 240.dp,
-            log = false, zeroLabel = "target", endValue = true)
-        Row(Modifier.padding(top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (picked == null) "많음 · 모자람 2개씩 강조 · 눌러서 고르기" else "고른 종목 강조 · 다시 누르면 빠짐",
-                color = TextMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-            Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(Profit))
-            Text(" 매수  ", color = TextSecondary, fontSize = 11.sp)
-            Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(Loss))
-            Text(" 매도", color = TextSecondary, fontSize = 11.sp)
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            sorted.forEach { (l, t) ->
-                val on = t in hi
-                val v = nowOf(l)
-                // 숫자 색 = 목표 대비 규칙(많음 파랑·모자람 빨강·할 일 없음 회색)
-                val vc = rows[t]?.let { devColor(it) } ?: TextMuted
-                Row(Modifier.clip(RoundedCornerShape(12.dp)).background(if (on) l.color.copy(alpha = 0.15f) else CARD2)
-                    .border(1.dp, if (on) l.color else Color.Transparent, RoundedCornerShape(12.dp))
-                    .clickable { picked = (hi.toMutableSet().apply { if (!add(t)) remove(t) }).toList() }
-                    .padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(if (on) l.color else TextMuted))
-                    Spacer(Modifier.width(5.dp))
-                    Text(l.name, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = Mono)
-                    Spacer(Modifier.width(4.dp))
-                    Text(devPct(v), color = vc, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-            if (picked != null) Box(Modifier.clip(RoundedCornerShape(12.dp)).background(CARD2).clickable { picked = null }
-                .padding(horizontal = 8.dp, vertical = 5.dp)) { Text("자동", color = TextSecondary, fontSize = 11.sp) }
-        }
-    }
+    return DevView(lines, hi, if (!since) doneIdx?.minus(start)?.takeIf { it > 0 } else null, doneIdx,
+        dl(cal[start]), dl(cal.last()))
 }
+
+/** 격자에서 그래프 색 테두리를 두를 종목 — 티커 → 선 색. */
+private fun devHighlight(p: Server.Rebalance, days: Int): Map<String, Color> =
+    devView(p, days)?.let { v -> v.lines.filter { it.second in v.hi }.associate { (l, t) -> t to l.color } }.orEmpty()
 
 /**
- * 홈 한눈에 — 종목마다 목표 대비 %(많은 순). 위 = 팔 종목, 아래 = 살 종목, 맨 아래 현금. 누르면 종목 상세.
- * 예전엔 자산군 비중을 지금/목표 두 줄로 그렸는데 6.2% vs 6.4% 같은 차이가 읽히지 않았다(사용자 지적, 2026-10-30).
+ * 목표 대비 2열 격자 — 종목마다 목표 = 0% 기준 편차(많은 순, 왼쪽 열 먼저 위→아래), 맨 끝 현금.
+ * 칸을 누르면 종목 상세. [hi] 에 든 종목은 그래프 색 점·테두리(목표 대비 그래프를 볼 때).
  */
 @Composable
-private fun DevCard(p: Server.Rebalance, onOpen: (String) -> Unit) {
-    val rows = p.rows.filter { it.targetKrw > 0 || it.outside }.sortedByDescending { devOf(it) ?: 1e9 }
-    if (rows.isEmpty()) return
-    Card {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("목표 대비", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-            Text("목표 = 0% · 금액", color = TextMuted, fontSize = 11.sp)
-        }
-        Row(Modifier.padding(top = 8.dp, bottom = 2.dp)) {
-            Spacer(Modifier.width(62.dp))
-            Text("◀ 사기", color = Profit, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text("팔기 ▶", color = Loss, fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(96.dp))
-        }
-        rows.forEach { r ->
-            val d = devOf(r)
-            DevRow(GROUP_COLOR[p.groups[r.ticker] ?: "etc"]!!, Tickers.displayName(r.ticker), d ?: 100.0,
-                d?.let { devPct(it) } ?: "정리", devColor(r),
-                if (r.action == "none") "—" else manwon(abs(r.valueKrw - r.targetKrw)), r.action == "none") { onOpen(r.ticker) }
-        }
-        val cashTgt = p.totalKrw * p.cashPct / 100
-        if (cashTgt > 0) {
-            HDivider(Modifier.padding(vertical = 4.dp))
-            val gap = p.cashKrw - cashTgt
-            val near = abs(gap) < 200_000
-            val d = (p.cashKrw / cashTgt - 1) * 100
-            DevRow(CASH_COLOR, "현금", d, devPct(d), if (near) TextMuted else if (d > 0) Loss else Profit,
-                if (near) "—" else manwon(abs(gap)), near, null)
-        }
+private fun DevGrid(p: Server.Rebalance, hi: Map<String, Color>, onOpen: (String) -> Unit) {
+    class Cell(val ticker: String?, val name: String, val d: Double, val label: String, val color: Color, val dot: Color, val muted: Boolean)
+    val cells = p.rows.filter { it.targetKrw > 0 || it.outside }.sortedByDescending { devOf(it) ?: 1e9 }.map { r ->
+        val d = devOf(r)
+        Cell(r.ticker, Tickers.displayName(r.ticker), d ?: 100.0, d?.let { devPct(it) } ?: "정리", devColor(r),
+            hi[r.ticker] ?: GROUP_COLOR[p.groups[r.ticker] ?: "etc"]!!, r.action == "none")
+    }.toMutableList()
+    val cashTgt = p.totalKrw * p.cashPct / 100
+    if (cashTgt > 0) {
+        val near = abs(p.cashKrw - cashTgt) < 200_000
+        val d = (p.cashKrw / cashTgt - 1) * 100
+        cells += Cell(null, "현금", d, devPct(d), if (near) TextMuted else if (d > 0) Loss else Profit, CASH_COLOR, near)
     }
-}
-
-@Composable
-private fun DevRow(dot: Color, name: String, d: Double, label: String, color: Color, amount: String, muted: Boolean, onClick: (() -> Unit)?) {
-    Row(Modifier.fillMaxWidth().height(30.dp).then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(dot)
-            .then(if (dot == CASH_COLOR) Modifier.border(1.dp, TextMuted, RoundedCornerShape(50)) else Modifier))
-        Spacer(Modifier.width(6.dp))
-        Text(name, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = Mono, maxLines = 1, modifier = Modifier.width(48.dp))
-        DevBar(d, Modifier.weight(1f), height = 9.dp, muted = muted)
-        Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, modifier = Modifier.width(46.dp))
-        Text(amount, color = TextSecondary, fontSize = 11.sp, textAlign = TextAlign.End, modifier = Modifier.width(50.dp))
+    if (cells.isEmpty()) return
+    val half = (cells.size + 1) / 2
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(CARD).padding(horizontal = 8.dp, vertical = 8.dp)) {
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("목표 대비", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+            Text("◀ 사기", color = Profit, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(" · ", color = TextMuted, fontSize = 11.sp)
+            Text("팔기 ▶", color = Loss, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(cells.take(half), cells.drop(half)).forEach { col ->
+                Column(Modifier.weight(1f)) {
+                    col.forEach { c ->
+                        val ring = c.ticker?.let { hi[it] }
+                        Row(Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(8.dp))
+                            .then(if (ring != null) Modifier.background(CARD2).border(1.dp, ring, RoundedCornerShape(8.dp)) else Modifier)
+                            .then(if (c.ticker != null) Modifier.clickable { onOpen(c.ticker) } else Modifier)
+                            .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(c.dot)
+                                .then(if (c.ticker == null) Modifier.border(1.dp, TextMuted, RoundedCornerShape(50)) else Modifier))
+                            Spacer(Modifier.width(5.dp))
+                            Text(c.name, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = Mono,
+                                maxLines = 1, modifier = Modifier.width(44.dp))
+                            DevBar(c.d, Modifier.weight(1f), height = 6.dp, muted = c.muted)
+                            Text(c.label, color = c.color, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End,
+                                maxLines = 1, modifier = Modifier.width(40.dp))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
